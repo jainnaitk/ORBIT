@@ -304,8 +304,9 @@ class AudioPlayer:
 
             @self._mpv.event_callback("file-loaded")
             def _on_file_loaded(_event: Any) -> None:
+                if self._terminated or self._loading_new_track:
+                    return
                 self._expecting_new_file = False
-                self._loading_new_track = False
                 self.time_pos = 0.0
                 self._update_state()
 
@@ -535,7 +536,7 @@ class AudioPlayer:
         self._seek_guard_until = 0.0
         self._loading_new_track = True
         self._expecting_new_file = True
-        if self.state == "playing":
+        if self.state in ("playing", "buffering"):
             with suppress(Exception):
                 self.mpv.pause = True
         self.current_track = track

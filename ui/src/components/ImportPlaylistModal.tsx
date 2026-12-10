@@ -123,7 +123,11 @@ export const ImportPlaylistModal: FC<ImportPlaylistModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setSubmitError(null);
-    if (!targetPlaylistId && playlists.length > 0) {
+    if (playlists.length === 0) {
+      if (targetPlaylistId) setTargetPlaylistId('');
+      return;
+    }
+    if (!playlists.some((pl) => pl.id === targetPlaylistId)) {
       setTargetPlaylistId(playlists[0].id);
     }
   }, [isOpen, playlists, targetPlaylistId]);

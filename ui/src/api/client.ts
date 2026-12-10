@@ -66,7 +66,7 @@ export async function fetchBridgeConfig(forceRefresh: boolean = false): Promise<
   }
 
   const fallbackHost =
-    typeof window !== 'undefined' && window.location.hostname
+    !isTauri() && typeof window !== 'undefined' && window.location.hostname
       ? window.location.hostname
       : '127.0.0.1';
   // Do NOT cache empty-token fallback so subsequent retries pick up bridge.json once ready
@@ -92,11 +92,19 @@ export async function getBackendDiagnostics(): Promise<BackendDiagnostics | null
   return null;
 }
 
+export function invalidateBridgeConfigCache(): void {
+  cachedConfig = null;
+  bridgeApi.clearConfig();
+}
+
 export async function restartSidecar(): Promise<BackendDiagnostics | null> {
   if (isTauri()) {
+    invalidateBridgeConfigCache();
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      return await invoke<BackendDiagnostics>('restart_sidecar');
+      const diag = await invoke<BackendDiagnostics>('restart_sidecar');
+      invalidateBridgeConfigCache();
+      return diag;
     } catch {
       return null;
     }
@@ -342,6 +350,10 @@ export class BridgeApiClient {
     this.config = config;
   }
 
+  public clearConfig(): void {
+    this.config = null;
+  }
+
   private async getBaseUrl(forceRefresh: boolean = false): Promise<{ base: string; token: string }> {
     if (forceRefresh || !this.config || !this.config.token) {
       this.config = await fetchBridgeConfig(forceRefresh);
@@ -358,9 +370,20 @@ export class BridgeApiClient {
     if (token) headers.set('X-Bridge-Token', token);
     headers.set('Content-Type', 'application/json');
 
-    const res = await fetch(url, { ...options, headers });
+    let res: Response;
+    try {
+      res = await fetch(url, { ...options, headers });
+    } catch (err) {
+      if (!retried) {
+        this.config = null;
+        cachedConfig = null;
+        return this.request<T>(path, options, true);
+      }
+      throw err;
+    }
     if (res.status === 401 && !retried) {
       this.config = null;
+      cachedConfig = null;
       return this.request<T>(path, options, true);
     }
     if (!res.ok) throw new Error(`Bridge API HTTP ${res.status}: ${res.statusText}`);
@@ -1132,7 +1155,7 @@ export class BridgeSocketClient {
     }
 
     try {
-      this.config = await fetchBridgeConfig(this.retryAttempt > 0);
+      this.config = await fetchBridgeConfig(true);
       const host = this.config.host || '127.0.0.1';
       const port = this.config.port || 8766;
       const token = this.config.token || '';
@@ -1241,6 +1264,16 @@ export class BridgeSocketClient {
     };
   }
 
+  public reconnectNow(): void {
+    if (this.isDestroyed) return;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.retryAttempt = 0;
+    void this.connect();
+  }
+
   public disconnect(): void {
     this.isDestroyed = true;
     if (this.reconnectTimer !== null) {
@@ -1275,7 +1308,7 @@ export function useBridge() {
 
   const syncInitialState = useCallback(async () => {
     try {
-      const cfg = await fetchBridgeConfig();
+      const cfg = await fetchBridgeConfig(true);
       if (!mountedRef.current) return;
       setConfig(cfg);
       bridgeApi.setConfig(cfg);
@@ -1398,8 +1431,8 @@ export function useBridge() {
   }, [syncInitialState]);
 
   const reconnect = useCallback(() => {
-    bridgeSocket.connect();
-    syncInitialState();
+    bridgeSocket.reconnectNow();
+    void syncInitialState();
   }, [syncInitialState]);
 
   const beginOptimisticSwitch = useCallback((track: Track | null) => {

@@ -1914,6 +1914,14 @@ def create_app(
         trim_memory()
         app.state.controller = ctrl
         app.state.token = expected_token
+        server_obj = getattr(app.state, "server", None)
+        if server_obj is not None:
+            write_bridge_file(
+                server_obj.bridge_file,
+                server_obj.host,
+                server_obj.port,
+                server_obj.token,
+            )
         try:
             if not os.environ.get("PYTEST_CURRENT_TEST"):
                 from metrolite.ytm.lyrics import backfill_downloaded_lyrics
@@ -3246,7 +3254,6 @@ class BridgeServer:
         self._uvicorn_server: uvicorn.Server | None = None
 
     def start_sync(self) -> None:
-        write_bridge_file(self.bridge_file, self.host, self.port, self.token)
         uv_config = uvicorn.Config(
             app=self.app,
             host=self.host,
@@ -3263,7 +3270,6 @@ class BridgeServer:
             remove_bridge_file(self.bridge_file)
 
     async def start(self) -> None:
-        write_bridge_file(self.bridge_file, self.host, self.port, self.token)
         uv_config = uvicorn.Config(
             app=self.app,
             host=self.host,

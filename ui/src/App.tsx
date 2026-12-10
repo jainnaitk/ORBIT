@@ -63,6 +63,7 @@ export default function App() {
     setUpdateState,
     api,
     lastError,
+    reconnect,
     beginOptimisticSwitch,
     recoverPlayback,
   } = useBridge();
@@ -246,6 +247,9 @@ export default function App() {
   const appliedEqRef = useRef<EqPreset | null>(null);
   const refreshInFlightRef = useRef<Promise<void> | null>(null);
   const refreshPendingRef = useRef<boolean>(false);
+  const libraryLoadedRef = useRef<boolean>(false);
+  const libraryRetryCountRef = useRef<number>(0);
+  const libraryRetryTimerRef = useRef<number | null>(null);
 
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [likedTracks, setLikedTracks] = useState<Track[]>([]);
@@ -609,8 +613,13 @@ export default function App() {
       refreshPendingRef.current = true;
       return refreshInFlightRef.current;
     }
+    if (libraryRetryTimerRef.current !== null) {
+      window.clearTimeout(libraryRetryTimerRef.current);
+      libraryRetryTimerRef.current = null;
+    }
 
     const run = (async () => {
+      let coreLoaded = false;
       try {
         const [pls, lk, dl, settings, pinsRes, artistsRes] = await Promise.allSettled([
           api.getPlaylists(),
@@ -640,6 +649,14 @@ export default function App() {
           }
           setFollowedArtistKeys(nextKeys);
         }
+        coreLoaded =
+          pls.status === 'fulfilled' &&
+          lk.status === 'fulfilled' &&
+          dl.status === 'fulfilled';
+        if (coreLoaded) {
+          libraryLoadedRef.current = true;
+          libraryRetryCountRef.current = 0;
+        }
         setLibraryVersion((v) => v + 1);
       } catch {
         // Ignore
@@ -648,6 +665,13 @@ export default function App() {
         if (refreshPendingRef.current) {
           refreshPendingRef.current = false;
           void refreshLibraryStats();
+        } else if (!coreLoaded && libraryRetryCountRef.current < 4) {
+          const attempt = libraryRetryCountRef.current++;
+          const delayMs = Math.min(1500 * Math.pow(2, attempt), 6000);
+          libraryRetryTimerRef.current = window.setTimeout(() => {
+            libraryRetryTimerRef.current = null;
+            void refreshLibraryStats();
+          }, delayMs);
         }
       }
     })();
@@ -704,8 +728,38 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (!isConnected) return;
+    libraryRetryCountRef.current = 0;
     void refreshLibraryStats();
   }, [refreshLibraryStats, isConnected]);
+
+  useEffect(() => {
+    if (
+      !libraryLoadedRef.current &&
+      (activeTab === 'playlists' ||
+        activeTab === 'playlist' ||
+        activeTab === 'downloads' ||
+        activeTab === 'liked' ||
+        activeTab === 'library')
+    ) {
+      void refreshLibraryStats();
+    }
+  }, [activeTab, refreshLibraryStats]);
+
+  useEffect(() => {
+    return () => {
+      if (libraryRetryTimerRef.current !== null) {
+        window.clearTimeout(libraryRetryTimerRef.current);
+        libraryRetryTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleHomeFeedLoaded = useCallback(() => {
+    if (!libraryLoadedRef.current) {
+      void refreshLibraryStats();
+    }
+  }, [refreshLibraryStats]);
 
   useEffect(() => {
     const unsubLibrary = bridgeSocket.on('library_changed', (evt) => {
@@ -1885,6 +1939,8 @@ export default function App() {
                   pins={pins}
                   libraryVersion={libraryVersion}
                   surpriseLoading={isSurpriseBusy}
+                  onRetryConnection={reconnect}
+                  onFeedLoaded={handleHomeFeedLoaded}
                   onPlayTrack={handlePlaySingleHomeTrack}
                   onPlayAll={handlePlayAll}
                   onToggleLike={handleToggleLike}

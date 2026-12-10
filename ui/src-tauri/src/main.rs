@@ -14,6 +14,7 @@ use tauri::{
 };
 
 static SIDECAR_CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
+static SIDECAR_STARTED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 static SIDECAR_LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 const ISLAND_PILL_W: f64 = 404.0;
@@ -1154,6 +1155,9 @@ fn spawn_sidecar_if_needed() {
                 if let Ok(mut lock) = SIDECAR_CHILD.lock() {
                     *lock = Some(child);
                 }
+                if let Ok(mut started) = SIDECAR_STARTED_AT.lock() {
+                    *started = Some(Instant::now());
+                }
             }
             Err(e) => {
                 set_sidecar_error(Some(format!("Failed to launch backend engine: {e}")));
@@ -1173,6 +1177,9 @@ fn spawn_sidecar_if_needed() {
             Ok(child) => {
                 if let Ok(mut lock) = SIDECAR_CHILD.lock() {
                     *lock = Some(child);
+                }
+                if let Ok(mut started) = SIDECAR_STARTED_AT.lock() {
+                    *started = Some(Instant::now());
                 }
             }
             Err(e) => {
@@ -1248,15 +1255,39 @@ fn get_backend_diagnostics() -> BackendDiagnostics {
 }
 
 #[tauri::command]
-fn restart_sidecar() -> BackendDiagnostics {
-    if !is_bridge_healthy() {
-        terminate_sidecar();
-        spawn_sidecar_if_needed();
-    }
-    get_backend_diagnostics()
+async fn restart_sidecar() -> BackendDiagnostics {
+    tauri::async_runtime::spawn_blocking(|| {
+        if !is_bridge_healthy() {
+            let still_booting = SIDECAR_CHILD
+                .lock()
+                .ok()
+                .and_then(|mut slot| {
+                    slot.as_mut().map(|c| matches!(c.try_wait(), Ok(None)))
+                })
+                .unwrap_or(false)
+                && SIDECAR_STARTED_AT
+                    .lock()
+                    .ok()
+                    .and_then(|g| *g)
+                    .map(|t| t.elapsed() < Duration::from_secs(30))
+                    .unwrap_or(false);
+            if !still_booting {
+                terminate_sidecar();
+                spawn_sidecar_if_needed();
+            }
+            let _ = wait_for_bridge_ready(Duration::from_secs(15));
+        }
+        get_backend_diagnostics()
+    })
+    .await
+    .unwrap_or_else(|_| get_backend_diagnostics())
 }
 
 fn terminate_sidecar() {
+    if let Ok(mut started) = SIDECAR_STARTED_AT.lock() {
+        *started = None;
+    }
+
     if let Ok(mut lock) = SIDECAR_CHILD.lock() {
         if let Some(mut child) = lock.take() {
             let _ = child.kill();
@@ -1432,8 +1463,9 @@ fn attach_window_close_handler(window: &WebviewWindow) {
     let win_clone = window.clone();
     window.on_window_event(move |event| {
         match event {
-            tauri::WindowEvent::CloseRequested { .. } => {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 if !should_close_to_tray() {
+                    api.prevent_close();
                     quit_application(&app);
                 }
             }

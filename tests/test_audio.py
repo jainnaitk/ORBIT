@@ -682,3 +682,78 @@ def test_audio_player_retries_null_ao_on_init_failure(monkeypatch) -> None:
     assert len(calls) == 2
     assert calls[1].get("ao") == "null"
 
+
+def test_prepare_track_pauses_buffering_stream_and_ignores_stale_file_loaded() -> None:
+    """Switching tracks while buffering pauses mpv and ignores late file-loaded from old stream."""
+    event_callbacks: dict[str, object] = {}
+
+    class FakeMpv:
+        def __init__(self) -> None:
+            self.pause = False
+            self.idle_active = False
+            self.core_idle = False
+            self.volume = 80.0
+
+        def property_observer(self, _name: str):
+            def _dec(fn):
+                return fn
+
+            return _dec
+
+        def event_callback(self, name: str):
+            def _dec(fn):
+                event_callbacks[name] = fn
+                return fn
+
+            return _dec
+
+        def play(self, _url: str) -> None:
+            pass
+
+        def playlist_clear(self) -> None:
+            pass
+
+    fake_mpv = FakeMpv()
+    state_changes: list[str] = []
+    player = AudioPlayer(
+        resolver=MagicMock(),
+        mpv_instance=fake_mpv,
+        on_state_changed=lambda st: state_changes.append(st),
+    )
+
+    track_a = Track(video_id="vidA", title="Track A", duration_s=180)
+    track_b = Track(video_id="vidB", title="Track B", duration_s=200)
+
+    # Simulate Track A currently buffering in libmpv (core_idle=True, pause=False)
+    player.current_track = track_a
+    fake_mpv.core_idle = True
+    fake_mpv.pause = False
+    player._update_state()
+    assert player.state == "buffering"
+
+    # Switching to Track B must pause the in-flight Track A stream immediately
+    player.prepare_track(track_b)
+    assert fake_mpv.pause is True
+    assert player._loading_new_track is True
+    assert player.current_track == track_b
+
+    # Late file-loaded from Track A arrives while Track B is still resolving
+    fake_mpv.core_idle = False
+    on_file_loaded = event_callbacks["file-loaded"]
+    on_file_loaded(None)  # type: ignore[operator]
+
+    # Must ignore stale event: keep _loading_new_track=True and stay buffering (not playing)
+    assert player._loading_new_track is True
+    assert player._expecting_new_file is True
+    assert player.state == "buffering"
+
+    # Once Track B actually starts playing (play() sets pause=False & _loading_new_track=False),
+    # file-loaded updates normally
+    player.play("https://example.com/vidB.webm", track_b)
+    player.time_pos = 1.0
+    on_file_loaded(None)  # type: ignore[operator]
+    assert player._expecting_new_file is False
+    assert player.time_pos == 0.0
+    assert player.state == "playing"
+
+

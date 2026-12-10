@@ -66,6 +66,8 @@ interface HomeViewProps {
   onUnpinTrack?: (videoId: string) => void;
   onUnpinArtist?: (channelId: string) => void;
   onSurpriseRadio?: () => void;
+  onRetryConnection?: () => void;
+  onFeedLoaded?: () => void;
 }
 
 function hasPlayableContent(data: PersonalizedHomeResponse | null | undefined): boolean {
@@ -317,6 +319,8 @@ export const HomeView = memo(({
   onUnpinTrack,
   onUnpinArtist,
   onSurpriseRadio,
+  onRetryConnection,
+  onFeedLoaded,
 }: HomeViewProps) => {
   const [activeMood, setActiveMood] = useState<string>('for_you');
   const [homeData, setHomeData] = useState<PersonalizedHomeResponse | null>(
@@ -324,6 +328,9 @@ export const HomeView = memo(({
   );
   const [isLoading, setIsLoading] = useState<boolean>(!cachedByMood.has('for_you'));
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [isRetrying, setIsRetrying] = useState<boolean>(false);
+  const onFeedLoadedRef = useRef(onFeedLoaded);
+  onFeedLoadedRef.current = onFeedLoaded;
   const [greeting] = useState<string>(() => getStableGreeting());
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const { menuState, menuRef, openMenuAt, closeMenu } = useTrackContextMenu();
@@ -419,6 +426,7 @@ export const HomeView = memo(({
         cachedByMood.set(mood, data);
         if (mySeq !== reqSeqRef.current) return;
         setHomeData(data);
+        onFeedLoadedRef.current?.();
         return;
       }
       cachedByMood.delete(mood);
@@ -430,11 +438,13 @@ export const HomeView = memo(({
         personalized: false,
       };
       if (mySeq !== reqSeqRef.current) return;
+      const usable = hasPlayableContent(fallbackData);
       setHomeData(
-        hasPlayableContent(fallbackData)
+        usable
           ? fallbackData
           : { greeting: fallbackData.greeting, speed_dial: [], sections: [], personalized: false }
       );
+      if (usable) onFeedLoadedRef.current?.();
     } catch {
       try {
         const basic = await bridgeApi.getHome();
@@ -611,16 +621,23 @@ export const HomeView = memo(({
               </p>
             </div>
             <button
+              disabled={isRetrying}
               onClick={() => {
                 if (!isConnected) {
-                  void restartSidecar().finally(() => void loadFeed(activeMood, true));
+                  setIsRetrying(true);
+                  void restartSidecar()
+                    .then(() => {
+                      onRetryConnection?.();
+                      return loadFeed(activeMood, true);
+                    })
+                    .finally(() => setIsRetrying(false));
                 } else {
                   void loadFeed(activeMood, true);
                 }
               }}
-              className="px-4 py-1.5 rounded-full text-xs font-semibold bg-[#F1F4FA] text-[#06080F] hover:opacity-90 transition-opacity"
+              className="px-4 py-1.5 rounded-full text-xs font-semibold bg-[#F1F4FA] text-[#06080F] hover:opacity-90 disabled:opacity-60 transition-opacity"
             >
-              Retry
+              {isRetrying ? 'Connecting...' : 'Retry'}
             </button>
           </div>
         ) : (
