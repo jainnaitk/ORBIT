@@ -1,5 +1,11 @@
 ﻿# ORBIT Changelog
 
+## v1.4.1
+- Fixed cold-start engine connection stalls, Retry behavior, and missing Playlists/Downloads on launch.
+- Fixed rapid track switching while buffering so audio, progress, and queue stay in sync.
+- Fixed graceful database flush when closing the window with close-to-tray disabled.
+- Fixed playlist import target selection after deleting a playlist and recent search typing sessions.
+
 ## v1.4.0
 - Import playlists and albums from YouTube, YouTube Music, Spotify, and Apple Music.
 - View and clear listening stats. Recent Searches keeps complete names instead of typing fragments.
