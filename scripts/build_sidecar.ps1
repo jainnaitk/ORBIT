@@ -144,6 +144,7 @@ $pyinstallerArgs = @(
     "--collect-all", "metrolite",
     "--collect-all", "ytmusicapi",
     "--collect-all", "yt_dlp",
+    "--collect-all", "yt_dlp_ejs",
     "--collect-all", "mutagen",
     "--hidden-import", "aiosqlite",
     "--hidden-import", "pynput.keyboard._win32",

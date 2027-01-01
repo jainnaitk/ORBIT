@@ -265,9 +265,14 @@ async def test_resolver_extractor_args_and_cookies(tmp_path: Path) -> None:
         assert captured_opts["cookiefile"] == str(cookies_path)
         assert captured_opts["cookiesfrombrowser"] == ("firefox",)
         assert captured_opts["extractor_args"] == {
-            "youtube": {"player_client": ["android"]}
+            "youtube": {"player_client": ["default"]}
         }
-        assert captured_opts["js_runtimes"] == {"node": {}}
+        assert captured_opts["js_runtimes"] == {
+            "deno": {},
+            "node": {},
+            "quickjs": {},
+            "bun": {},
+        }
         assert (
             captured_opts["format"]
             == "bestaudio[acodec=opus]/bestaudio[ext=m4a]/bestaudio*/best"
@@ -276,7 +281,7 @@ async def test_resolver_extractor_args_and_cookies(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_resolver_player_client_without_cookies(tmp_path: Path) -> None:
-    """Test that StreamResolver configures default -tv_samsung and node js_runtimes without cookies."""
+    """Test that StreamResolver uses default player_client and multi-runtime js_runtimes without cookies."""
     resolver = StreamResolver(db_path=tmp_path / "empty.db")
 
     captured_opts: dict = {}
@@ -294,9 +299,14 @@ async def test_resolver_player_client_without_cookies(tmp_path: Path) -> None:
         res = await resolver.resolve("test_nocookies_vid")
         assert res == "https://stream.googlevideo.com/audio_nocookies"
         assert captured_opts["extractor_args"] == {
-            "youtube": {"player_client": ["android"]}
+            "youtube": {"player_client": ["default"]}
         }
-        assert captured_opts["js_runtimes"] == {"node": {}}
+        assert captured_opts["js_runtimes"] == {
+            "deno": {},
+            "node": {},
+            "quickjs": {},
+            "bun": {},
+        }
         assert (
             captured_opts["format"]
             == "bestaudio[acodec=opus]/bestaudio[ext=m4a]/bestaudio*/best"
@@ -305,7 +315,7 @@ async def test_resolver_player_client_without_cookies(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_resolver_retry_on_format_not_available(tmp_path: Path) -> None:
-    """Test that StreamResolver retries once with bestaudio*/best if format is not available."""
+    """Test that StreamResolver retries with bestaudio*/best and falls back across clients."""
     from yt_dlp.utils import DownloadError as YtDlpDownloadError
 
     resolver = StreamResolver(db_path=tmp_path / "empty.db", format_selector="custom_format")
@@ -317,7 +327,7 @@ async def test_resolver_retry_on_format_not_available(tmp_path: Path) -> None:
         call_count += 1
         opts_history.append(dict(opts))
         mock = MagicMock()
-        if call_count == 1:
+        if call_count <= 2:
             mock.extract_info.side_effect = YtDlpDownloadError(
                 "ERROR: [youtube] test_retry_vid: Requested format is not available. Use --list-formats"
             )
@@ -328,22 +338,29 @@ async def test_resolver_retry_on_format_not_available(tmp_path: Path) -> None:
         mock.__enter__.return_value = mock
         return mock
 
+    expected_runtimes = {"deno": {}, "node": {}, "quickjs": {}, "bun": {}}
     with patch("yt_dlp.YoutubeDL", side_effect=fake_ydl_init):
         res = await resolver.resolve("test_retry_vid")
         assert res == "https://stream.googlevideo.com/fallback_audio"
-        assert len(opts_history) == 2
-        # First attempt: custom format and player_client
+        assert len(opts_history) == 3
+        # First attempt: custom format and default player_client
         assert opts_history[0]["format"] == "custom_format"
         assert opts_history[0]["extractor_args"] == {
-            "youtube": {"player_client": ["android"]}
+            "youtube": {"player_client": ["default"]}
         }
-        assert opts_history[0]["js_runtimes"] == {"node": {}}
-        # Second attempt: bestaudio*/best format and player_client
+        assert opts_history[0]["js_runtimes"] == expected_runtimes
+        # Second attempt: bestaudio*/best format and default player_client
         assert opts_history[1]["format"] == "bestaudio*/best"
         assert opts_history[1]["extractor_args"] == {
-            "youtube": {"player_client": ["android"]}
+            "youtube": {"player_client": ["default"]}
         }
-        assert opts_history[1]["js_runtimes"] == {"node": {}}
+        assert opts_history[1]["js_runtimes"] == expected_runtimes
+        # Third attempt: bestaudio*/best format and android_vr fallback client
+        assert opts_history[2]["format"] == "bestaudio*/best"
+        assert opts_history[2]["extractor_args"] == {
+            "youtube": {"player_client": ["android_vr"]}
+        }
+        assert opts_history[2]["js_runtimes"] == expected_runtimes
 
 
 @pytest.mark.asyncio
@@ -469,9 +486,14 @@ def test_downloader_extractor_args_and_cookies(tmp_path: Path) -> None:
         assert captured_opts["cookiefile"] == str(cookies_file)
         assert captured_opts["cookiesfrombrowser"] == ("chrome",)
         assert captured_opts["extractor_args"] == {
-            "youtube": {"player_client": ["android"]}
+            "youtube": {"player_client": ["default"]}
         }
-        assert captured_opts["js_runtimes"] == {"node": {}}
+        assert captured_opts["js_runtimes"] == {
+            "deno": {},
+            "node": {},
+            "quickjs": {},
+            "bun": {},
+        }
         assert (
             captured_opts["format"]
             == "bestaudio[acodec=opus]/bestaudio[ext=m4a]/bestaudio*/best"
@@ -479,7 +501,7 @@ def test_downloader_extractor_args_and_cookies(tmp_path: Path) -> None:
 
 
 def test_downloader_player_client_without_cookies(tmp_path: Path) -> None:
-    """Test that _download_worker uses player_client: ['default', '-tv_samsung'] and js_runtimes."""
+    """Test that _download_worker uses default player_client and multi-runtime js_runtimes."""
     from metrolite.library.downloader import _download_worker
 
     captured_opts: dict = {}
@@ -510,9 +532,14 @@ def test_downloader_player_client_without_cookies(tmp_path: Path) -> None:
         )
         assert target.is_file()
         assert captured_opts["extractor_args"] == {
-            "youtube": {"player_client": ["android"]}
+            "youtube": {"player_client": ["default"]}
         }
-        assert captured_opts["js_runtimes"] == {"node": {}}
+        assert captured_opts["js_runtimes"] == {
+            "deno": {},
+            "node": {},
+            "quickjs": {},
+            "bun": {},
+        }
         assert (
             captured_opts["format"]
             == "bestaudio[acodec=opus]/bestaudio[ext=m4a]/bestaudio*/best"
@@ -548,6 +575,7 @@ def test_downloader_retry_on_format_not_available(tmp_path: Path) -> None:
         mock.__enter__.return_value = mock
         return mock
 
+    expected_runtimes = {"deno": {}, "node": {}, "quickjs": {}, "bun": {}}
     with patch("yt_dlp.YoutubeDL", side_effect=fake_ydl):
         target, _meta = _download_worker(
             video_id="dl_retry_vid",
@@ -563,14 +591,14 @@ def test_downloader_retry_on_format_not_available(tmp_path: Path) -> None:
         assert len(opts_history) == 2
         assert opts_history[0]["format"] == "custom_format"
         assert opts_history[0]["extractor_args"] == {
-            "youtube": {"player_client": ["android"]}
+            "youtube": {"player_client": ["default"]}
         }
-        assert opts_history[0]["js_runtimes"] == {"node": {}}
+        assert opts_history[0]["js_runtimes"] == expected_runtimes
         assert opts_history[1]["format"] == "bestaudio*/best"
         assert opts_history[1]["extractor_args"] == {
-            "youtube": {"player_client": ["android"]}
+            "youtube": {"player_client": ["default"]}
         }
-        assert opts_history[1]["js_runtimes"] == {"node": {}}
+        assert opts_history[1]["js_runtimes"] == expected_runtimes
 
 
 def test_player_direct_play_sets_headers_and_calls_mpv_play() -> None:

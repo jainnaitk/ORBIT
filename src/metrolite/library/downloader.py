@@ -35,7 +35,27 @@ _TRUSTED_THUMBNAIL_DOMAINS = (
     "youtube.com",
 )
 _MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024  # 5 MB hard cap
-CLIENT_FALLBACK_ORDER = ["android", "mweb", "web_embedded", "ios", "tv_embedded"]
+CLIENT_FALLBACK_ORDER = ["default", "android_vr", "tv", "web_safari", "mweb", "ios"]
+_JS_RUNTIMES: dict[str, dict[str, Any]] = {
+    "deno": {},
+    "node": {},
+    "quickjs": {},
+    "bun": {},
+}
+_RETRYABLE_DOWNLOAD_REASONS = (
+    "requested format is not available",
+    "not a bot",
+    "sign in",
+    "403",
+    "po token",
+    "gvs",
+    "n challenge",
+    "signature",
+    "js runtime",
+    "only images are available",
+    "player response",
+    "unplayable",
+)
 _AUDIO_EXTENSIONS = {".opus", ".m4a", ".mp4", ".ogg", ".webm", ".flac", ".mp3", ".wav", ".aac"}
 _ARTWORK_MIME_EXT = {
     "image/jpeg": ".jpg",
@@ -337,7 +357,7 @@ def _download_worker(
             "noplaylist": True,
             "progress_hooks": [ydl_hook],
             "extractor_args": {"youtube": {"player_client": [client_name]}},
-            "js_runtimes": {"node": {}},
+            "js_runtimes": dict(_JS_RUNTIMES),
         }
         if cookies_file and Path(cookies_file).is_file():
             opts["cookiefile"] = str(cookies_file)
@@ -381,12 +401,7 @@ def _download_worker(
         except (YtDlpDownloadError, DownloadError, Exception) as e:  # noqa: BLE001
             last_err = e
             msg = str(e).lower()
-            retryable = (
-                "requested format is not available" in msg
-                or "not a bot" in msg
-                or "sign in" in msg
-                or "403" in msg
-            )
+            retryable = any(reason in msg for reason in _RETRYABLE_DOWNLOAD_REASONS)
             if not retryable or idx == len(attempts) - 1:
                 break
             logger.warning(

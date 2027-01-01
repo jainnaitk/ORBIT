@@ -98,14 +98,8 @@ fn read_backend_log_tail(max_lines: usize) -> String {
 
 #[cfg(windows)]
 mod win_mem {
-    use std::collections::{HashMap, HashSet, VecDeque};
     use std::ffi::c_void;
     use std::mem::size_of;
-
-    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
-    const PROCESS_SET_QUOTA: u32 = 0x0100;
-    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-    const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
 
     pub const SWP_NOSIZE: u32 = 0x0001;
     pub const SWP_NOMOVE: u32 = 0x0002;
@@ -144,38 +138,14 @@ mod win_mem {
         }
     }
 
-    #[repr(C)]
-    struct ProcessEntry32W {
-        dw_size: u32,
-        cnt_usage: u32,
-        th32_process_id: u32,
-        th32_default_heap_id: usize,
-        th32_module_id: u32,
-        cnt_threads: u32,
-        th32_parent_process_id: u32,
-        pc_pri_base: i32,
-        dw_flags: u32,
-        sz_exe_file: [u16; 260],
-    }
-
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentProcess() -> *mut c_void;
-        fn GetCurrentProcessId() -> u32;
         fn SetProcessWorkingSetSize(
             h_process: *mut c_void,
             dw_min: usize,
             dw_max: usize,
         ) -> i32;
-        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
-        fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
-        fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
-        fn OpenProcess(
-            dw_desired_access: u32,
-            b_inherit_handle: i32,
-            dw_process_id: u32,
-        ) -> *mut c_void;
-        fn CloseHandle(h_object: *mut c_void) -> i32;
     }
 
     #[link(name = "user32")]
@@ -279,59 +249,12 @@ mod win_mem {
         }
     }
 
-    /// Trims working-set pages for metrolite.exe and all descendant msedgewebview2.exe processes.
+    /// Trims working-set pages for the host process only.
+    /// Avoids flushing msedgewebview2.exe GPU/renderer working sets, which can drop
+    /// transparent WebView2 DWM swap-chain surfaces on Windows 11.
     pub fn trim_process_tree() {
         unsafe {
             let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-
-            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            if snap.is_null() || snap == INVALID_HANDLE_VALUE {
-                return;
-            }
-
-            let mut children_map: HashMap<u32, Vec<u32>> = HashMap::new();
-            let mut webviews = HashSet::new();
-            let mut entry: ProcessEntry32W = std::mem::zeroed();
-            entry.dw_size = size_of::<ProcessEntry32W>() as u32;
-
-            if Process32FirstW(snap, &mut entry) != 0 {
-                loop {
-                    let end = entry.sz_exe_file.iter().position(|&c| c == 0).unwrap_or(entry.sz_exe_file.len());
-                    if String::from_utf16_lossy(&entry.sz_exe_file[..end]).eq_ignore_ascii_case("msedgewebview2.exe") {
-                        webviews.insert(entry.th32_process_id);
-                    }
-                    children_map
-                        .entry(entry.th32_parent_process_id)
-                        .or_default()
-                        .push(entry.th32_process_id);
-                    if Process32NextW(snap, &mut entry) == 0 {
-                        break;
-                    }
-                }
-            }
-            let _ = CloseHandle(snap);
-
-            let root_pid = GetCurrentProcessId();
-            let mut queue = VecDeque::new();
-            queue.push_back(root_pid);
-
-            while let Some(pid) = queue.pop_front() {
-                if let Some(kids) = children_map.get(&pid) {
-                    for &child_pid in kids {
-                        queue.push_back(child_pid);
-                        if !webviews.contains(&child_pid) { continue; }
-                        let h = OpenProcess(
-                            PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
-                            0,
-                            child_pid,
-                        );
-                        if !h.is_null() {
-                            let _ = SetProcessWorkingSetSize(h, usize::MAX, usize::MAX);
-                            let _ = CloseHandle(h);
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -894,7 +817,7 @@ fn toggle_tray_popup(app: &AppHandle, click_x: i32, click_y: i32) {
     }
 }
 
-const LOW_MEM_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,Translate,SpareRendererForSitePerProcess,msEdgeShopping,msEdgeSidebar,msEdgeCollections,InterestFeedContentSuggestions,AudioServiceOutOfProcess --disable-background-networking --disable-component-update --disable-extensions --disable-sync --disable-3d-apis --disk-cache-size=4194304 --media-cache-size=4194304 --renderer-process-limit=1 --js-flags=--max-old-space-size=64";
+const LOW_MEM_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,Translate,SpareRendererForSitePerProcess,msEdgeShopping,msEdgeSidebar,msEdgeCollections,InterestFeedContentSuggestions,AudioServiceOutOfProcess --disable-background-networking --disable-component-update --disable-extensions --disable-sync --disable-3d-apis --disk-cache-size=4194304 --media-cache-size=4194304 --renderer-process-limit=1 --js-flags=--max-old-space-size=192";
 
 fn should_close_to_tray() -> bool {
     let paths = [

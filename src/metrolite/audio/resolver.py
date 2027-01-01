@@ -20,8 +20,30 @@ from metrolite.store.db import get_connection, get_default_db_path, get_sync_con
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CLIENT = "android"
-CLIENT_FALLBACK_ORDER = ["android", "mweb", "web_embedded", "ios", "tv_embedded"]
+DEFAULT_CLIENT = "default"
+CLIENT_FALLBACK_ORDER = ["default", "android_vr", "tv", "web_safari", "mweb", "ios"]
+_JS_RUNTIMES: dict[str, dict[str, Any]] = {
+    "deno": {},
+    "node": {},
+    "quickjs": {},
+    "bun": {},
+}
+_RETRYABLE_EXTRACTION_REASONS = (
+    "requested format is not available",
+    "not a bot",
+    "sign in",
+    "403",
+    "po token",
+    "gvs",
+    "n challenge",
+    "signature",
+    "js runtime",
+    "only images are available",
+    "no playable audio url",
+    "no stream information",
+    "player response",
+    "unplayable",
+)
 
 
 class _QuietYtdlLogger:
@@ -189,7 +211,7 @@ class StreamResolver:
                 "skip_download": True,
                 "logger": quiet_logger,
                 "extractor_args": {"youtube": {"player_client": [client_name]}},
-                "js_runtimes": {"node": {}},
+                "js_runtimes": dict(_JS_RUNTIMES),
             }
             if self.cookies_file and Path(self.cookies_file).is_file():
                 opts["cookiefile"] = str(self.cookies_file)
@@ -269,10 +291,12 @@ class StreamResolver:
             except Exception as e:  # noqa: BLE001
                 last_err = e
                 msg = str(e).lower()
-                retryable = any(reason in msg for reason in ("requested format is not available", "not a bot", "sign in", "403"))
+                retryable = any(reason in msg for reason in _RETRYABLE_EXTRACTION_REASONS)
                 if not retryable or idx == len(attempts) - 1:
                     break
 
+        with self._meta_lock:
+            self._working_client = DEFAULT_CLIENT
         if isinstance(last_err, StreamResolutionError):
             raise last_err
         raise StreamResolutionError(f"yt-dlp extraction failed for {video_id}: {last_err}") from last_err

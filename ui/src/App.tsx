@@ -274,32 +274,15 @@ export default function App() {
   );
 
   useEffect(() => {
-    let trimTimer: number | null = null;
     const syncPause = () => {
       const paused = document.hidden || !document.hasFocus();
       document.documentElement.classList.toggle('window-paused', paused);
-      if (trimTimer !== null) {
-        clearTimeout(trimTimer);
-        trimTimer = null;
-      }
-      if (paused) {
-        trimTimer = window.setTimeout(() => {
-          void trimProcessMemory();
-        }, 1500);
-      }
     };
-    const idleInterval = window.setInterval(() => {
-      if (document.hidden || !document.hasFocus()) {
-        void trimProcessMemory();
-      }
-    }, 45000);
     window.addEventListener('blur', syncPause);
     window.addEventListener('focus', syncPause);
     document.addEventListener('visibilitychange', syncPause);
     syncPause();
     return () => {
-      if (trimTimer !== null) clearTimeout(trimTimer);
-      clearInterval(idleInterval);
       window.removeEventListener('blur', syncPause);
       window.removeEventListener('focus', syncPause);
       document.removeEventListener('visibilitychange', syncPause);

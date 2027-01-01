@@ -417,6 +417,8 @@ export const StarfieldBg = memo(({
     const startLoop = () => {
       if (rafId !== 0 || pausedRef.current || document.hidden || !document.hasFocus()) return;
       lastTime = performance.now();
+      lastFrame = 0;
+      drawFrame(0.016, lastTime);
       rafId = requestAnimationFrame(tick);
     };
 
@@ -436,10 +438,15 @@ export const StarfieldBg = memo(({
     };
     syncLoopRef.current = syncLoopState;
 
+    const onResizeFull = () => {
+      resize();
+      drawFrame(0.016, performance.now());
+    };
+
     drawFrame(0.016, performance.now());
     syncLoopState();
 
-    window.addEventListener('resize', resize);
+    window.addEventListener('resize', onResizeFull);
     window.addEventListener('mousemove', onMove, { passive: true });
     window.addEventListener('focus', syncLoopState);
     window.addEventListener('blur', syncLoopState);
@@ -448,7 +455,7 @@ export const StarfieldBg = memo(({
     return () => {
       syncLoopRef.current = null;
       stopLoop();
-      window.removeEventListener('resize', resize);
+      window.removeEventListener('resize', onResizeFull);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('focus', syncLoopState);
       window.removeEventListener('blur', syncLoopState);

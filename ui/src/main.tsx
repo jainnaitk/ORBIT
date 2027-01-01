@@ -1,7 +1,44 @@
-import { lazy, Suspense } from "react";
+import { Component, lazy, Suspense, type ErrorInfo, type ReactNode } from "react";
 import ReactDOM from "react-dom/client";
 import "./tokens.css";
 import "./index.css";
+
+interface ErrorBoundaryState {
+  error: Error | null;
+}
+
+class RootErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("ORBIT UI crashed:", error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="h-screen w-screen flex flex-col items-center justify-center gap-3 bg-[#06080F] text-[#F1F4FA] p-6 text-center select-none">
+          <div className="text-sm font-semibold">ORBIT hit a display error</div>
+          <div className="text-xs text-[#9AA5C4] max-w-md break-words">
+            {this.state.error.message || "Unexpected rendering error"}
+          </div>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="mt-1 px-4 py-1.5 rounded-full text-xs font-medium bg-white/10 hover:bg-white/20 border border-white/15 transition-colors"
+          >
+            Reload ORBIT
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function isTrayPopupWindow(): boolean {
   if (typeof window === "undefined") return false;
@@ -41,5 +78,7 @@ if (typeof document !== "undefined") {
 }
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-  <Suspense fallback={null}>{isTray ? <LazyTrayPopup /> : <LazyApp />}</Suspense>
+  <RootErrorBoundary>
+    <Suspense fallback={null}>{isTray ? <LazyTrayPopup /> : <LazyApp />}</Suspense>
+  </RootErrorBoundary>
 );
