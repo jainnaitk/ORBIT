@@ -1,5 +1,11 @@
 ﻿# ORBIT Changelog
 
+## v1.4.3
+- Fixed consecutive playback errors and auto-skipping by prioritizing direct-stream `visionos` and `ios_producer` clients (no PO token or JS runtime required).
+- Added live stream URL health probing and automatic client rotation on playback errors to bypass YouTube HTTP 403 responses.
+- Fixed cookie-configured fallback so cookie-less clients stay available if authenticated sessions fail.
+- Stripped `Accept-Encoding` from `libmpv` HTTP headers to prevent stream range errors and improved playback error logging.
+
 ## v1.4.2
 - Fixed `Requested format is not available` playback & download errors with updated `yt-dlp` and `yt-dlp-ejs`.
 - Switched audio extraction to default-first client fallbacks with multi-runtime JS challenge support.
