@@ -281,7 +281,7 @@ async def test_resolver_extractor_args_and_cookies(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_resolver_player_client_without_cookies(tmp_path: Path) -> None:
-    """Test that StreamResolver uses default player_client and multi-runtime js_runtimes without cookies."""
+    """Test that StreamResolver uses visionos player_client and multi-runtime js_runtimes without cookies."""
     resolver = StreamResolver(db_path=tmp_path / "empty.db")
 
     captured_opts: dict = {}
@@ -299,7 +299,7 @@ async def test_resolver_player_client_without_cookies(tmp_path: Path) -> None:
         res = await resolver.resolve("test_nocookies_vid")
         assert res == "https://stream.googlevideo.com/audio_nocookies"
         assert captured_opts["extractor_args"] == {
-            "youtube": {"player_client": ["default"]}
+            "youtube": {"player_client": ["visionos"]}
         }
         assert captured_opts["js_runtimes"] == {
             "deno": {},
@@ -343,24 +343,84 @@ async def test_resolver_retry_on_format_not_available(tmp_path: Path) -> None:
         res = await resolver.resolve("test_retry_vid")
         assert res == "https://stream.googlevideo.com/fallback_audio"
         assert len(opts_history) == 3
-        # First attempt: custom format and default player_client
+        # First attempt: custom format and visionos player_client
         assert opts_history[0]["format"] == "custom_format"
         assert opts_history[0]["extractor_args"] == {
-            "youtube": {"player_client": ["default"]}
+            "youtube": {"player_client": ["visionos"]}
         }
         assert opts_history[0]["js_runtimes"] == expected_runtimes
-        # Second attempt: bestaudio*/best format and default player_client
+        # Second attempt: bestaudio*/best format and visionos player_client
         assert opts_history[1]["format"] == "bestaudio*/best"
         assert opts_history[1]["extractor_args"] == {
-            "youtube": {"player_client": ["default"]}
+            "youtube": {"player_client": ["visionos"]}
         }
         assert opts_history[1]["js_runtimes"] == expected_runtimes
-        # Third attempt: bestaudio*/best format and android_vr fallback client
+        # Third attempt: bestaudio*/best format and ios_producer fallback client
         assert opts_history[2]["format"] == "bestaudio*/best"
         assert opts_history[2]["extractor_args"] == {
-            "youtube": {"player_client": ["android_vr"]}
+            "youtube": {"player_client": ["ios_producer"]}
         }
         assert opts_history[2]["js_runtimes"] == expected_runtimes
+
+
+@pytest.mark.asyncio
+async def test_resolver_probe_403_falls_back_to_next_client(tmp_path: Path) -> None:
+    """Verify HTTP 403 URL probe rejects a broken client stream and skips duplicate retries on it."""
+    resolver = StreamResolver(db_path=tmp_path / "empty.db")
+    resolver._enable_probe_in_tests = True
+    seen_clients: list[str] = []
+
+    def fake_ydl_init(opts):
+        client = opts["extractor_args"]["youtube"]["player_client"][0]
+        seen_clients.append(client)
+        mock = MagicMock()
+        mock.extract_info.return_value = {
+            "url": f"https://stream.googlevideo.com/{client}",
+            "http_headers": {"User-Agent": "TestUA"},
+        }
+        mock.__enter__.return_value = mock
+        return mock
+
+    def fake_probe(stream_url: str, _headers: dict[str, str]) -> bool:
+        return not stream_url.endswith("/visionos")
+
+    with (
+        patch("yt_dlp.YoutubeDL", side_effect=fake_ydl_init),
+        patch.object(resolver, "_probe_stream_url", side_effect=fake_probe),
+    ):
+        res = await resolver.resolve("probe_vid")
+        assert res == "https://stream.googlevideo.com/ios_producer"
+        assert seen_clients == ["visionos", "ios_producer"]
+        assert resolver._working_client == "ios_producer"
+
+
+@pytest.mark.asyncio
+async def test_resolver_rotate_client_evicts_failed_client_cache(tmp_path: Path) -> None:
+    """Verify rotate_client moves past a failing client and evicts its prefetched stream URLs."""
+    resolver = StreamResolver(db_path=tmp_path / "empty.db")
+
+    def fake_ydl_init(opts):
+        client = opts["extractor_args"]["youtube"]["player_client"][0]
+        mock = MagicMock()
+        mock.extract_info.return_value = {
+            "url": f"https://stream.googlevideo.com/{client}",
+        }
+        mock.__enter__.return_value = mock
+        return mock
+
+    with patch("yt_dlp.YoutubeDL", side_effect=fake_ydl_init):
+        await resolver.resolve("vid_one")
+        await resolver.resolve("vid_two")
+        assert resolver.is_cached("vid_one")
+        assert resolver.is_cached("vid_two")
+
+        next_client = resolver.rotate_client("vid_one")
+        assert next_client == "ios_producer"
+        assert not resolver.is_cached("vid_one")
+        assert not resolver.is_cached("vid_two")
+
+        res = await resolver.resolve("vid_two")
+        assert res == "https://stream.googlevideo.com/ios_producer"
 
 
 @pytest.mark.asyncio
@@ -501,7 +561,7 @@ def test_downloader_extractor_args_and_cookies(tmp_path: Path) -> None:
 
 
 def test_downloader_player_client_without_cookies(tmp_path: Path) -> None:
-    """Test that _download_worker uses default player_client and multi-runtime js_runtimes."""
+    """Test that _download_worker uses visionos player_client and multi-runtime js_runtimes."""
     from metrolite.library.downloader import _download_worker
 
     captured_opts: dict = {}
@@ -532,7 +592,7 @@ def test_downloader_player_client_without_cookies(tmp_path: Path) -> None:
         )
         assert target.is_file()
         assert captured_opts["extractor_args"] == {
-            "youtube": {"player_client": ["default"]}
+            "youtube": {"player_client": ["visionos"]}
         }
         assert captured_opts["js_runtimes"] == {
             "deno": {},
@@ -591,18 +651,18 @@ def test_downloader_retry_on_format_not_available(tmp_path: Path) -> None:
         assert len(opts_history) == 2
         assert opts_history[0]["format"] == "custom_format"
         assert opts_history[0]["extractor_args"] == {
-            "youtube": {"player_client": ["default"]}
+            "youtube": {"player_client": ["visionos"]}
         }
         assert opts_history[0]["js_runtimes"] == expected_runtimes
         assert opts_history[1]["format"] == "bestaudio*/best"
         assert opts_history[1]["extractor_args"] == {
-            "youtube": {"player_client": ["default"]}
+            "youtube": {"player_client": ["visionos"]}
         }
         assert opts_history[1]["js_runtimes"] == expected_runtimes
 
 
 def test_player_direct_play_sets_headers_and_calls_mpv_play() -> None:
-    """Test that player.play(url, headers=...) sets self.mpv.user_agent and self.mpv.http_header_fields then calls self.mpv.play(url)."""
+    """Test that player.play(url, headers=...) forwards headers (stripping Accept-Encoding) then plays."""
     mock_mpv = MagicMock()
     player = AudioPlayer(resolver=MagicMock(), mpv_instance=mock_mpv)
 
@@ -610,6 +670,7 @@ def test_player_direct_play_sets_headers_and_calls_mpv_play() -> None:
         "User-Agent": "Custom-Test-UA/1.0",
         "Referer": "https://www.youtube.com/",
         "Accept": "*/*",
+        "Accept-Encoding": "gzip, deflate",
     }
     player.play("https://stream.googlevideo.com/videoplayback?id=123", headers=headers)
 
@@ -617,6 +678,7 @@ def test_player_direct_play_sets_headers_and_calls_mpv_play() -> None:
     assert "User-Agent: Custom-Test-UA/1.0" in mock_mpv.http_header_fields
     assert "Referer: https://www.youtube.com/" in mock_mpv.http_header_fields
     assert "Accept: */*" in mock_mpv.http_header_fields
+    assert not any(h.lower().startswith("accept-encoding:") for h in mock_mpv.http_header_fields)
     mock_mpv.play.assert_called_once_with("https://stream.googlevideo.com/videoplayback?id=123")
 
 

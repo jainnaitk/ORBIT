@@ -35,7 +35,23 @@ _TRUSTED_THUMBNAIL_DOMAINS = (
     "youtube.com",
 )
 _MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024  # 5 MB hard cap
-CLIENT_FALLBACK_ORDER = ["default", "android_vr", "tv", "web_safari", "mweb", "ios"]
+CLIENT_FALLBACK_ORDER = [
+    "visionos",
+    "ios_producer",
+    "tv_samsung",
+    "tv_downgraded",
+    "default",
+    "web_safari",
+]
+_COOKIE_CLIENTS = {"default", "tv_downgraded", "tv_samsung", "web_safari", "tv", "mweb", "web"}
+_COOKIE_FALLBACK_ORDER = [
+    "default",
+    "tv_downgraded",
+    "tv_samsung",
+    "visionos",
+    "ios_producer",
+    "web_safari",
+]
 _JS_RUNTIMES: dict[str, dict[str, Any]] = {
     "deno": {},
     "node": {},
@@ -347,6 +363,8 @@ def _download_worker(
             progress_cb(90.0, "tagging")
 
     has_ffmpeg = bool(shutil.which("ffmpeg"))
+    has_cookies = bool((cookies_file and Path(cookies_file).is_file()) or cookies_from_browser)
+    client_order = _COOKIE_FALLBACK_ORDER if has_cookies else CLIENT_FALLBACK_ORDER
 
     def _build_opts(fmt: str, client_name: str) -> dict[str, Any]:
         opts: dict[str, Any] = {
@@ -359,14 +377,15 @@ def _download_worker(
             "extractor_args": {"youtube": {"player_client": [client_name]}},
             "js_runtimes": dict(_JS_RUNTIMES),
         }
-        if cookies_file and Path(cookies_file).is_file():
-            opts["cookiefile"] = str(cookies_file)
-        if cookies_from_browser:
-            opts["cookiesfrombrowser"] = (
-                (cookies_from_browser,)
-                if isinstance(cookies_from_browser, str)
-                else tuple(cookies_from_browser)
-            )
+        if client_name in _COOKIE_CLIENTS:
+            if cookies_file and Path(cookies_file).is_file():
+                opts["cookiefile"] = str(cookies_file)
+            if cookies_from_browser:
+                opts["cookiesfrombrowser"] = (
+                    (cookies_from_browser,)
+                    if isinstance(cookies_from_browser, str)
+                    else tuple(cookies_from_browser)
+                )
         if has_ffmpeg:
             opts["postprocessors"] = [
                 {
@@ -379,10 +398,10 @@ def _download_worker(
 
     url = f"https://www.youtube.com/watch?v={video_id}"
     attempts: list[tuple[str, str]] = [
-        (format_selector, CLIENT_FALLBACK_ORDER[0]),
-        ("bestaudio*/best", CLIENT_FALLBACK_ORDER[0]),
+        (format_selector, client_order[0]),
+        ("bestaudio*/best", client_order[0]),
     ]
-    for fallback_client in CLIENT_FALLBACK_ORDER[1:]:
+    for fallback_client in client_order[1:]:
         attempts.append(("bestaudio*/best", fallback_client))
 
     info: Any = None

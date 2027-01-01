@@ -1380,8 +1380,13 @@ class BridgeController:
             self.queue.reset_errors()
         else:
             failed_track = self.player.current_track or self.queue.current_track
-            if failed_track is not None and hasattr(self.player.resolver, "invalidate"):
-                self.player.resolver.invalidate(failed_track.video_id)
+            failed_vid = failed_track.video_id if failed_track is not None else None
+            if hasattr(self.player, "clear_preloaded_next"):
+                self.player.clear_preloaded_next()
+            if hasattr(self.player.resolver, "rotate_client"):
+                self.player.resolver.rotate_client(failed_vid)
+            elif failed_vid is not None and hasattr(self.player.resolver, "invalidate"):
+                self.player.resolver.invalidate(failed_vid)
             self.queue.consecutive_errors = max(
                 self.queue.consecutive_errors, self.player.consecutive_errors
             )

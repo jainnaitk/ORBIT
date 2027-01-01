@@ -315,7 +315,15 @@ class AudioPlayer:
                 if self._terminated or self._loading_new_track:
                     return
                 reason = _extract_end_reason(event)
-                logger.info("mpv end-file event with reason: %s", reason)
+                if reason == "error":
+                    file_err = getattr(getattr(event, "data", None), "error", None)
+                    logger.warning(
+                        "mpv end-file error (file_error=%s, track=%s)",
+                        file_err,
+                        self.current_track.video_id if self.current_track else None,
+                    )
+                else:
+                    logger.info("mpv end-file event with reason: %s", reason)
                 if reason in _NON_COMPLETION_REASONS:
                     return
 
@@ -476,12 +484,20 @@ class AudioPlayer:
         if not headers:
             return
         if isinstance(headers, dict):
-            header_list = [f"{k}: {v}" for k, v in headers.items()]
+            header_list = [
+                f"{k}: {v}"
+                for k, v in headers.items()
+                if str(k).strip().lower() != "accept-encoding"
+            ]
             ua = headers.get("User-Agent") or headers.get("user-agent")
             if ua and not self.current_user_agent:
                 self.set_user_agent(str(ua))
         else:
-            header_list = list(headers)
+            header_list = [
+                h
+                for h in headers
+                if not str(h).strip().lower().startswith("accept-encoding:")
+            ]
 
         self.current_http_headers = header_list
         with suppress(Exception):
