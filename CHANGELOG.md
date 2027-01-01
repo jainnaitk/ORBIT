@@ -1,5 +1,11 @@
 ﻿# ORBIT Changelog
 
+## v1.4.2
+- Fixed `Requested format is not available` playback & download errors with updated `yt-dlp` and `yt-dlp-ejs`.
+- Switched audio extraction to default-first client fallbacks with multi-runtime JS challenge support.
+- Fixed blank/blue screen drops by raising WebView2 V8 heap headroom and stopping aggressive GPU working-set trims.
+- Added instant canvas redraw on focus/resize and a React crash recovery screen.
+
 ## v1.4.1
 - Fixed cold-start engine connection stalls, Retry behavior, and missing Playlists/Downloads on launch.
 - Fixed rapid track switching while buffering so audio, progress, and queue stay in sync.
