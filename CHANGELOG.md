@@ -1,5 +1,11 @@
 ﻿# ORBIT Changelog
 
+## v1.4.4
+- Fixed mid-song HTTP 403 errors and stale User-Agent headers during gapless track preloading.
+- Added thread-safe player state locking, non-blocking error pausing, and pooled stream probing for faster track resolution.
+- Eliminated startup UI freezes and reduced tray background CPU/disk wakeups with cached bridge polling and Win32 ShellExecuteW updater launch.
+- Removed heavy `backdrop-filter: blur()` from the persistent PlayerBar for smoother iGPU rendering and hardened `/health` and token auth.
+
 ## v1.4.3
 - Fixed consecutive playback errors and auto-skipping by prioritizing direct-stream `visionos` and `ios_producer` clients (no PO token or JS runtime required).
 - Added live stream URL health probing and automatic client rotation on playback errors to bypass YouTube HTTP 403 responses.
