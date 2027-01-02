@@ -2013,7 +2013,8 @@ def create_app(
             provided = x_bridge_token
         elif authorization and authorization.startswith("Bearer "):
             provided = authorization[7:].strip()
-        elif token:
+        elif token and request.url.path.startswith("/downloads/") and request.url.path.endswith("/artwork"):
+            # Allow ?token= strictly for offline artwork <img> URLs that cannot send headers
             provided = token
 
         valid_token: str = app.state.token
@@ -2026,13 +2027,11 @@ def create_app(
 
     @app.get("/health")
     async def get_health() -> dict[str, Any]:
-        curr = ctrl.queue.current_track
         return {
             "status": "ok",
             "app": "MetroLite",
             "version": app.version,
             "state": ctrl.player.state,
-            "track": f"{curr.title} • {curr.artist}" if curr else None,
         }
 
     @app.websocket("/ws")

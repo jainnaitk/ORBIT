@@ -151,13 +151,14 @@ def test_write_and_remove_bridge_file(tmp_path: Path) -> None:
 
 
 def test_health_check_exempt_from_token(client: TestClient) -> None:
-    """Test GET /health succeeds without requiring authentication token."""
+    """Test GET /health succeeds without requiring authentication token or leaking track info."""
     res = client.get("/health")
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "ok"
     assert data["app"] == "MetroLite"
     assert data["version"] == client.app.state.controller.updater.current_version
+    assert "track" not in data
 
 
 def test_protected_endpoints_require_token(client: TestClient, test_token: str) -> None:
@@ -178,9 +179,13 @@ def test_protected_endpoints_require_token(client: TestClient, test_token: str) 
     res4 = client.get("/queue", headers={"Authorization": f"Bearer {test_token}"})
     assert res4.status_code == 200
 
-    # 5. Valid token via ?token= query param -> 200
+    # 5. Query-string ?token= is rejected on general REST routes -> 401
     res5 = client.get(f"/queue?token={test_token}")
-    assert res5.status_code == 200
+    assert res5.status_code == 401
+
+    # 6. Query-string ?token= remains accepted for offline artwork <img> routes (not 401)
+    res6 = client.get(f"/downloads/missing_vid/artwork?token={test_token}")
+    assert res6.status_code != 401
 
 
 # ---------------------------------------------------------------------------

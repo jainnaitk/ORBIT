@@ -820,27 +820,54 @@ fn toggle_tray_popup(app: &AppHandle, click_x: i32, click_y: i32) {
 const LOW_MEM_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,Translate,SpareRendererForSitePerProcess,msEdgeShopping,msEdgeSidebar,msEdgeCollections,InterestFeedContentSuggestions,AudioServiceOutOfProcess --disable-background-networking --disable-component-update --disable-extensions --disable-sync --disable-3d-apis --disk-cache-size=4194304 --media-cache-size=4194304 --renderer-process-limit=1 --js-flags=--max-old-space-size=192";
 
 fn should_close_to_tray() -> bool {
-    let paths = [
-        PathBuf::from("config.yaml"),
-        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            PathBuf::from(local_app_data).join("metrolite").join("config.yaml")
-        } else {
-            PathBuf::from("config.yaml")
-        },
-    ];
+    let mut paths: Vec<PathBuf> = Vec::new();
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        paths.push(PathBuf::from(local_app_data).join("metrolite").join("config.yaml"));
+    }
+    paths.push(PathBuf::from("config.yaml"));
 
     for path in &paths {
-        if path.exists() {
-            if let Ok(content) = fs::read_to_string(path) {
-                for line in content.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.starts_with("close_to_tray:") {
-                        let parts: Vec<&str> = trimmed.split(':').collect();
-                        if parts.len() > 1 {
-                            let val = parts[1].trim().to_lowercase();
-                            if val.starts_with("false") {
-                                return false;
-                            }
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(path) else {
+            continue;
+        };
+        let mut current_section: Option<String> = None;
+        for line in content.lines() {
+            let without_comment = line.split('#').next().unwrap_or("");
+            if without_comment.trim().is_empty() {
+                continue;
+            }
+            let indent = without_comment.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+            let trimmed = without_comment.trim();
+            if indent == 0 {
+                if let Some((key, rest)) = trimmed.split_once(':') {
+                    let key_clean = key.trim();
+                    if rest.trim().is_empty() {
+                        current_section = Some(key_clean.to_string());
+                        continue;
+                    }
+                    if key_clean == "close_to_tray" {
+                        let val = rest.trim().trim_matches('"').trim_matches('\'').to_ascii_lowercase();
+                        if val == "false" {
+                            return false;
+                        }
+                        if val == "true" {
+                            return true;
+                        }
+                    }
+                    current_section = None;
+                }
+            } else if current_section.as_deref() == Some("ui") {
+                if let Some((key, rest)) = trimmed.split_once(':') {
+                    if key.trim() == "close_to_tray" {
+                        let val = rest.trim().trim_matches('"').trim_matches('\'').to_ascii_lowercase();
+                        if val == "false" {
+                            return false;
+                        }
+                        if val == "true" {
+                            return true;
                         }
                     }
                 }
@@ -1345,7 +1372,6 @@ async fn launch_update_installer(app: AppHandle, installer_path: String) -> Resu
             use std::os::windows::process::CommandExt;
             const DETACHED_PROCESS: u32 = 0x0000_0008;
             const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
             let spawned = if ext == "msi" {
                 std::process::Command::new("msiexec")
@@ -1362,15 +1388,68 @@ async fn launch_update_installer(app: AppHandle, installer_path: String) -> Resu
             };
 
             if spawned.is_err() {
-                // Fallback via Windows shell if elevation or shell dispatch is required
-                let mut fallback = std::process::Command::new("cmd");
-                fallback.args(["/C", "start", ""]).arg(&launch_path);
-                if ext != "msi" {
-                    fallback.args(["/P", "/UPDATE", "/R"]);
+                // Fallback via Win32 ShellExecuteW (no cmd.exe shell parsing of &, %, ^)
+                use std::ffi::OsStr;
+                use std::os::windows::ffi::OsStrExt;
+
+                #[link(name = "shell32")]
+                extern "system" {
+                    fn ShellExecuteW(
+                        hwnd: *mut std::ffi::c_void,
+                        lp_operation: *const u16,
+                        lp_file: *const u16,
+                        lp_parameters: *const u16,
+                        lp_directory: *const u16,
+                        n_show_cmd: i32,
+                    ) -> isize;
                 }
-                let _ = fallback
-                    .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
-                    .spawn();
+
+                fn to_wide_null(s: &OsStr) -> Vec<u16> {
+                    s.encode_wide().chain(std::iter::once(0)).collect()
+                }
+
+                const SW_SHOWNORMAL: i32 = 1;
+                if ext == "msi" {
+                    let op = to_wide_null(OsStr::new("open"));
+                    let file = to_wide_null(OsStr::new("msiexec.exe"));
+                    let params_str = format!("/i \"{}\"", launch_path.display());
+                    let params = to_wide_null(OsStr::new(&params_str));
+                    unsafe {
+                        let _ = ShellExecuteW(
+                            std::ptr::null_mut(),
+                            op.as_ptr(),
+                            file.as_ptr(),
+                            params.as_ptr(),
+                            std::ptr::null(),
+                            SW_SHOWNORMAL,
+                        );
+                    }
+                } else {
+                    let op_runas = to_wide_null(OsStr::new("runas"));
+                    let op_open = to_wide_null(OsStr::new("open"));
+                    let file = to_wide_null(launch_path.as_os_str());
+                    let params = to_wide_null(OsStr::new("/P /UPDATE /R"));
+                    unsafe {
+                        let res = ShellExecuteW(
+                            std::ptr::null_mut(),
+                            op_runas.as_ptr(),
+                            file.as_ptr(),
+                            params.as_ptr(),
+                            std::ptr::null(),
+                            SW_SHOWNORMAL,
+                        );
+                        if res <= 32 {
+                            let _ = ShellExecuteW(
+                                std::ptr::null_mut(),
+                                op_open.as_ptr(),
+                                file.as_ptr(),
+                                params.as_ptr(),
+                                std::ptr::null(),
+                                SW_SHOWNORMAL,
+                            );
+                        }
+                    }
+                }
             }
         }
 
@@ -1443,39 +1522,70 @@ pub fn ensure_main_window(app: &AppHandle) {
 fn start_tray_tooltip_sync(app: AppHandle) {
     std::thread::spawn(move || {
         let client = reqwest::Client::new();
+        let mut cached_cfg: Option<BridgeConfig> = None;
+        let mut last_tooltip = String::from("ORBIT");
+        let mut poll_interval = Duration::from_millis(2500);
+
         while !EXIT_REQUESTED.load(Ordering::Relaxed) {
-            std::thread::sleep(std::time::Duration::from_millis(1500));
+            std::thread::sleep(poll_interval);
             if EXIT_REQUESTED.load(Ordering::Relaxed) {
                 break;
             }
-            if let Ok(cfg) = get_bridge_config() {
-                let url = format!("http://{}:{}/health", cfg.host, cfg.port);
-                let app_clone = app.clone();
-                let client_ref = &client;
-                tauri::async_runtime::block_on(async move {
-                    if let Ok(res) = client_ref
-                        .get(&url)
-                        .timeout(std::time::Duration::from_millis(800))
-                        .send()
-                        .await
-                    {
-                        if let Ok(json) = res.json::<serde_json::Value>().await {
-                            let tooltip = if let Some(track) = json.get("track").and_then(|t| t.as_str()) {
-                                if !track.trim().is_empty() {
-                                    format!("ORBIT • {}", track.trim())
-                                } else {
-                                    "ORBIT".to_string()
-                                }
-                            } else {
-                                "ORBIT".to_string()
-                            };
+            if cached_cfg.is_none() {
+                cached_cfg = get_bridge_config().ok();
+            }
+            let Some(cfg) = cached_cfg.clone() else {
+                poll_interval = Duration::from_secs(5);
+                continue;
+            };
 
-                            if let Some(tray) = app_clone.tray_by_id("orbit_tray") {
-                                let _ = tray.set_tooltip(Some(tooltip));
-                            }
-                        }
-                    }
-                });
+            let url = format!("http://{}:{}/player/state", cfg.host, cfg.port);
+            let client_ref = &client;
+            let result = tauri::async_runtime::block_on(async move {
+                let res = client_ref
+                    .get(&url)
+                    .header("X-Bridge-Token", &cfg.token)
+                    .timeout(Duration::from_millis(800))
+                    .send()
+                    .await
+                    .ok()?;
+                if !res.status().is_success() {
+                    return None;
+                }
+                res.json::<serde_json::Value>().await.ok()
+            });
+
+            let Some(json) = result else {
+                // Invalidate cached bridge.json on connection/auth error so next cycle reloads
+                cached_cfg = None;
+                poll_interval = Duration::from_secs(5);
+                continue;
+            };
+
+            let state = json.get("state").and_then(|s| s.as_str()).unwrap_or("stopped");
+            poll_interval = if state == "playing" || state == "buffering" {
+                Duration::from_millis(2500)
+            } else {
+                Duration::from_secs(12)
+            };
+
+            let tooltip = if let Some(track) = json.get("current_track").and_then(|t| t.as_object()) {
+                let title = track.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let artist = track.get("artist").and_then(|v| v.as_str()).unwrap_or("").trim();
+                match (title.is_empty(), artist.is_empty()) {
+                    (false, false) => format!("ORBIT • {title} • {artist}"),
+                    (false, true) => format!("ORBIT • {title}"),
+                    _ => "ORBIT".to_string(),
+                }
+            } else {
+                "ORBIT".to_string()
+            };
+
+            if tooltip != last_tooltip {
+                if let Some(tray) = app.tray_by_id("orbit_tray") {
+                    let _ = tray.set_tooltip(Some(tooltip.clone()));
+                }
+                last_tooltip = tooltip;
             }
         }
     });
@@ -1490,16 +1600,20 @@ fn main() {
             // Spawn sidecar silently if not already running
             spawn_sidecar_if_needed();
 
-            // Wait gracefully for bridge to be ready before surfacing UI
-            let _ = wait_for_bridge_ready(Duration::from_secs(12));
-
-            // Surface main window once backend is ready
+            // Surface main window immediately without blocking UI thread on sidecar startup
             if let Some(main_win) = app.get_webview_window("main") {
                 disable_window_transitions(&main_win);
                 attach_window_close_handler(&main_win);
                 let _ = main_win.show();
                 let _ = main_win.set_focus();
             }
+
+            // Monitor bridge readiness off the main thread and notify the frontend when ready
+            let ready_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let ready = wait_for_bridge_ready(Duration::from_secs(12));
+                let _ = ready_handle.emit("orbit://bridge-ready", ready);
+            });
 
             // Create Windows System Tray (Left-click opens ORBIT; Right-click opens custom Art-Card popup)
             let tray_icon = app

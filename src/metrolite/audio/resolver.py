@@ -158,8 +158,27 @@ class StreamResolver:
         ] = weakref.WeakKeyDictionary()
         self._user_agents: dict[str, str] = {}
         self._http_headers: dict[str, dict[str, str]] = {}
-        self._meta_lock = threading.Lock()
+        self._meta_lock = threading.RLock()
+        self._probe_client: httpx.Client | None = None
         self._enable_probe_in_tests: bool = False
+
+    def _get_probe_client(self) -> httpx.Client:
+        with self._meta_lock:
+            if self._probe_client is None or self._probe_client.is_closed:
+                self._probe_client = httpx.Client(
+                    timeout=httpx.Timeout(connect=3.0, read=4.0, write=3.0, pool=3.0),
+                    follow_redirects=True,
+                )
+            return self._probe_client
+
+    def close(self) -> None:
+        """Close the shared HTTP probe connection pool."""
+        with self._meta_lock:
+            client = self._probe_client
+            self._probe_client = None
+        if client is not None:
+            with suppress(Exception):
+                client.close()
 
     def _has_cookies(self) -> bool:
         return bool(
@@ -171,9 +190,11 @@ class StreamResolver:
         return _COOKIE_FALLBACK_ORDER if self._has_cookies() else CLIENT_FALLBACK_ORDER
 
     def is_cached(self, video_id: str) -> bool:
-        if video_id in self._cache:
-            _, expires_at = self._cache[video_id]
-            return time.monotonic() < expires_at
+        with self._meta_lock:
+            entry = self._cache.get(video_id)
+            if entry is not None:
+                _, expires_at = entry
+                return time.monotonic() < expires_at
         return False
 
     def get_user_agent(self, video_id: str) -> str | None:
@@ -186,8 +207,8 @@ class StreamResolver:
 
     def invalidate(self, video_id: str) -> None:
         """Evict a failed or expired stream URL from caches so retry resolves fresh."""
-        self._cache.pop(video_id, None)
         with self._meta_lock:
+            self._cache.pop(video_id, None)
             self._cache_clients.pop(video_id, None)
             self._user_agents.pop(video_id, None)
             self._http_headers.pop(video_id, None)
@@ -226,8 +247,8 @@ class StreamResolver:
         return next_client
 
     def clear_cache(self) -> None:
-        self._cache.clear()
         with self._meta_lock:
+            self._cache.clear()
             self._cache_clients.clear()
             self._user_agents.clear()
             self._http_headers.clear()
@@ -245,13 +266,8 @@ class StreamResolver:
         }
         probe_headers["Range"] = "bytes=0-0"
         try:
-            with (
-                httpx.Client(
-                    timeout=httpx.Timeout(connect=3.0, read=4.0, write=3.0, pool=3.0),
-                    follow_redirects=True,
-                ) as client,
-                client.stream("GET", stream_url, headers=probe_headers) as resp,
-            ):
+            client = self._get_probe_client()
+            with client.stream("GET", stream_url, headers=probe_headers) as resp:
                 if resp.status_code in _PROBE_REJECT_STATUSES:
                     logger.warning(
                         "Stream URL probe rejected with HTTP %d", resp.status_code
@@ -416,6 +432,8 @@ class StreamResolver:
                     if len(self._http_headers) >= 40 and video_id not in self._http_headers:
                         self._http_headers.pop(next(iter(self._http_headers)), None)
                     self._http_headers[video_id] = final_headers
+                    if len(self._cache_clients) >= 40 and video_id not in self._cache_clients:
+                        self._cache_clients.pop(next(iter(self._cache_clients)), None)
                     self._cache_clients[video_id] = client_name
 
                 resolved = ResolvedSource(
@@ -470,14 +488,15 @@ class StreamResolver:
 
     def _put_cache(self, video_id: str, stream_url: ResolvedSource, expires_at: float) -> None:
         now = time.monotonic()
-        # Purge expired cache items to prevent memory bloat
-        expired = [k for k, (_, exp) in self._cache.items() if now >= exp]
-        for k in expired:
-            self.invalidate(k)
-        if len(self._cache) >= 40 and video_id not in self._cache:
-            evict_id = next(iter(self._cache))
-            self.invalidate(evict_id)
-        self._cache[video_id] = (stream_url, expires_at)
+        with self._meta_lock:
+            # Purge expired cache items to prevent memory bloat
+            expired = [k for k, (_, exp) in self._cache.items() if now >= exp]
+            for k in expired:
+                self.invalidate(k)
+            if len(self._cache) >= 40 and video_id not in self._cache:
+                evict_id = next(iter(self._cache))
+                self.invalidate(evict_id)
+            self._cache[video_id] = (stream_url, expires_at)
 
     async def _resolve_uncached(self, video_id: str) -> ResolvedSource:
         stream_url = await asyncio.to_thread(self._extract_url_sync, video_id)
@@ -491,8 +510,10 @@ class StreamResolver:
             return local_path
 
         now = time.monotonic()
-        if video_id in self._cache:
-            cached_url, expires_at = self._cache[video_id]
+        with self._meta_lock:
+            entry = self._cache.get(video_id)
+        if entry is not None:
+            cached_url, expires_at = entry
             if now < expires_at:
                 return cached_url
 
@@ -518,8 +539,10 @@ class StreamResolver:
             return local_path
 
         now = time.monotonic()
-        if video_id in self._cache:
-            cached_url, expires_at = self._cache[video_id]
+        with self._meta_lock:
+            entry = self._cache.get(video_id)
+        if entry is not None:
+            cached_url, expires_at = entry
             if now < expires_at:
                 return cached_url
 
